@@ -1,0 +1,16 @@
+ARG RUNTIME_IMAGE=ghcr.io/metacubex/metacubexd:v1.278.1@sha256:7f8673591f9b3a0fd546fa104b7381e387c9b5b35e92d977feff2368418e2f79
+FROM node:22.23.5 AS build
+
+ENV HUSKY=0 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 ELECTRON_SKIP_BINARY_DOWNLOAD=1
+WORKDIR /src
+RUN npm install --global pnpm@10.34.1
+COPY . .
+RUN pnpm --filter @metacubexd/ui... install --frozen-lockfile
+RUN pnpm --filter @metacubexd/ui exec vitest run \
+    stores/__tests__/proxies.spec.ts \
+    composables/__tests__/useApi.latencyStatus.spec.ts
+RUN NODE_USE_ENV_PROXY=1 pnpm --filter @metacubexd/ui build
+
+FROM ${RUNTIME_IMAGE}
+RUN rm -rf /app/.output
+COPY --from=build /src/packages/ui/.output /app/.output
