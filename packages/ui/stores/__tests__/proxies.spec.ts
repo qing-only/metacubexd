@@ -12,7 +12,10 @@ const apiMocks = vi.hoisted(() => ({
   closeAllConnectionsAPI: vi.fn(),
 }))
 
-vi.mock('~/composables/useApi', () => ({
+vi.mock('~/composables/useApi', async (importOriginal) => ({
+  latencyTestExpectedStatus:
+    (await importOriginal<typeof import('~/composables/useApi')>())
+      .latencyTestExpectedStatus,
   closeAllConnectionsAPI: apiMocks.closeAllConnectionsAPI,
   closeSingleConnectionAPI: vi.fn(),
   fetchProxiesAPI: apiMocks.fetchProxiesAPI,
@@ -310,7 +313,7 @@ describe('stores/proxies latency state', () => {
     expect(typeof history[1]?.time).toBe('string')
   })
 
-  it('records a failed entry in history without clobbering the latency map when an individual test errors', async () => {
+  it('clears stale latency and records failure when an individual test errors', async () => {
     apiMocks.proxyLatencyTestAPI.mockRejectedValue(new Error('boom'))
 
     const store = useProxiesStore()
@@ -341,10 +344,7 @@ describe('stores/proxies latency state', () => {
 
     await store.proxyLatencyTest('node-a', '', null, null)
 
-    // Previous value preserved so the pill stays informative on transport
-    // failures; the failure datapoint surfaces via stability bar / sparkline
-    // through history + nodeRecommendation.
-    expect(store.getLatencyByName('node-a', null)).toBe(88)
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
 
     const history = store.getLatencyHistoryByName('node-a', null)
     expect(history).toHaveLength(2)
@@ -353,7 +353,165 @@ describe('stores/proxies latency state', () => {
     expect(recordTestResultMock).toHaveBeenCalledWith('node-a', null, false)
   })
 
-  it('preserves prior latency map values when a group latency test fails, only recording failure history', async () => {
+  it('uses the failed kernel probe instead of a positive single-node delay', async () => {
+    const url = 'https://chatgpt.com/robots.txt'
+    apiMocks.proxyLatencyTestAPI.mockResolvedValue({ delay: 120 })
+    apiMocks.fetchProxiesAPI.mockResolvedValue({ proxies: {} })
+    apiMocks.fetchProxyProvidersAPI.mockResolvedValue({
+      providers: {
+        subscription: {
+          name: 'subscription',
+          proxies: [
+            proxy({
+              extra: {
+                [url]: {
+                  alive: false,
+                  history: [{ time: '2026-05-19T13:18:00.000Z', delay: 0 }],
+                },
+              },
+            }),
+          ],
+        },
+      },
+    })
+
+    const store = useProxiesStore()
+    await store.proxyLatencyTest('node-a', 'subscription', url, null)
+
+    expect(store.getLatencyByName('node-a', url)).toBe(0)
+    expect(store.getLatencyHistoryByName('node-a', url)).toHaveLength(1)
+    expect(store.getLatencyHistoryByName('node-a', url)[0]?.delay).toBe(0)
+    expect(recordTestResultMock).toHaveBeenCalledWith('node-a', null, false)
+  })
+
+  it('uses kernel results for group counts and recommendations', async () => {
+    const url = 'https://chatgpt.com/robots.txt'
+    apiMocks.proxyGroupLatencyTestAPI.mockResolvedValue({
+      'node-a': 120,
+      'node-b': 95,
+      'node-c': 51,
+    })
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: {
+        OPENAI: proxy({
+          name: 'OPENAI',
+          type: 'URLTest',
+          testUrl: url,
+          all: ['node-a', 'node-b', 'node-c'],
+        }),
+        'node-a': proxy({
+          extra: {
+            [url]: {
+              alive: false,
+              history: [{ time: '2026-05-19T13:18:00.000Z', delay: 0 }],
+            },
+          },
+        }),
+        'node-b': proxy({
+          name: 'node-b',
+          extra: {
+            [url]: {
+              alive: true,
+              history: [{ time: '2026-05-19T13:18:00.000Z', delay: 96 }],
+            },
+          },
+        }),
+        'node-c': proxy({ name: 'node-c', history: [{ delay: 51 }] }),
+      },
+    })
+
+    const store = useProxiesStore()
+    await store.fetchProxies()
+    await store.proxyGroupLatencyTest('OPENAI')
+
+    expect(store.aliveNodeNames(['node-a', 'node-b', 'node-c'], url)).toEqual([
+      'node-b',
+    ])
+    expect(store.getLatencyByName('node-b', url)).toBe(96)
+    expect(store.getLatencyHistoryByName('node-c', url)).toEqual([])
+    expect(recordBatchResultsMock).toHaveBeenCalledWith({
+      'node-a': 0,
+      'node-b': 96,
+    })
+  })
+
+  it('probes each member when the panel selects a different URL from the group', async () => {
+    const coreUrl = 'https://chatgpt.com/robots.txt'
+    const panelUrl = 'https://www.gstatic.com/generate_204'
+    const resolveUrl = vi
+      .spyOn(mockConfigStore, 'resolveLatencyTestUrl')
+      .mockReturnValue(panelUrl)
+    apiMocks.proxyLatencyTestAPI.mockResolvedValue({ delay: 120 })
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: {
+        OPENAI: proxy({
+          name: 'OPENAI',
+          type: 'URLTest',
+          testUrl: coreUrl,
+          all: ['node-a'],
+        }),
+        'node-a': proxy({
+          extra: {
+            [panelUrl]: {
+              alive: true,
+              history: [{ time: '2026-05-19T13:18:00.000Z', delay: 96 }],
+            },
+          },
+        }),
+      },
+    })
+
+    try {
+      const store = useProxiesStore()
+      await store.fetchProxies()
+      await store.proxyGroupLatencyTest('OPENAI')
+
+      expect(apiMocks.proxyGroupLatencyTestAPI).not.toHaveBeenCalled()
+      expect(apiMocks.proxyLatencyTestAPI).toHaveBeenCalledWith(
+        'node-a',
+        '',
+        panelUrl,
+        5000,
+      )
+      expect(recordBatchResultsMock).toHaveBeenCalledWith({ 'node-a': 96 })
+    } finally {
+      resolveUrl.mockRestore()
+    }
+  })
+
+  it('uses the kernel probe result for manual provider tests', async () => {
+    const url = 'https://www.gstatic.com/generate_204'
+    apiMocks.proxyLatencyTestAPI.mockResolvedValue({ delay: 120 })
+    apiMocks.fetchProxiesAPI.mockResolvedValue({ proxies: {} })
+    apiMocks.fetchProxyProvidersAPI.mockResolvedValue({
+      providers: {
+        subscription: {
+          name: 'subscription',
+          testUrl: url,
+          proxies: [
+            proxy({
+              extra: {
+                [url]: {
+                  alive: false,
+                  history: [{ time: '2026-05-19T13:18:00.000Z', delay: 0 }],
+                },
+              },
+            }),
+          ],
+        },
+      },
+    })
+
+    const store = useProxiesStore()
+    await store.fetchProxies()
+    await store.proxyProviderLatencyTest('subscription')
+
+    expect(store.getLatencyByName('node-a', url)).toBe(0)
+    expect(recordBatchResultsMock).toHaveBeenCalledWith({ 'node-a': 0 })
+    expect(recordTestResultMock).not.toHaveBeenCalledWith('node-a', 120, true)
+  })
+
+  it('clears stale latency when a group latency test fails', async () => {
     apiMocks.proxyGroupLatencyTestAPI.mockRejectedValue(
       new Error('Request timed out'),
     )
@@ -418,10 +576,8 @@ describe('stores/proxies latency state', () => {
       'node-b': 0,
     })
 
-    // Latency map values stay at what they were before the failed test —
-    // the user's pills don't suddenly turn into "---".
-    expect(store.getLatencyByName('node-a', null)).toBe(88)
-    expect(store.getLatencyByName('node-b', null)).toBe(120)
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
+    expect(store.getLatencyByName('node-b', null)).toBe(0)
 
     const aHistory = store.getLatencyHistoryByName('node-a', null)
     expect(aHistory).toHaveLength(2)
@@ -578,7 +734,7 @@ describe('stores/proxies latency state', () => {
     expect(store.getLatencyHistoryByName('node-a', null)).toEqual([])
   })
 
-  it('reuses a node latency measured under a provider test url when the proxy view queries the global url', async () => {
+  it('does not reuse provider latency for an untested dashboard URL', async () => {
     const store = useProxiesStore()
     apiMocks.fetchProxiesAPI.mockResolvedValue({
       proxies: {
@@ -605,12 +761,10 @@ describe('stores/proxies latency state', () => {
       store.getLatencyByName('node-a', 'https://latency.test/provider'),
     ).toBe(506)
 
-    // Proxies view falls back to the global url. It must reuse the value that
-    // was actually measured rather than reporting "---" (0).
-    expect(store.getLatencyByName('node-a', null)).toBe(506)
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
   })
 
-  it('reuses a node latency history measured under a provider test url when the proxy view queries the global url', async () => {
+  it('does not reuse provider history for an untested dashboard URL', async () => {
     const store = useProxiesStore()
     apiMocks.fetchProxiesAPI.mockResolvedValue({
       proxies: {
@@ -630,14 +784,10 @@ describe('stores/proxies latency state', () => {
     await store.fetchProxies()
     await nextTick()
 
-    // The stability bar / sparkline reads history. It must reuse the measured
-    // series instead of the empty placeholder bucket for the global url.
-    expect(store.getLatencyHistoryByName('node-a', null)).toEqual([
-      { time: '2026-05-19T13:17:31.000Z', delay: 506 },
-    ])
+    expect(store.getLatencyHistoryByName('node-a', null)).toEqual([])
   })
 
-  it('reuses successful provider history when the proxy view history contains only failed probes', async () => {
+  it('keeps failed target readings even when a provider reading is healthy', async () => {
     const store = useProxiesStore()
     apiMocks.fetchProxiesAPI.mockResolvedValue({
       proxies: {
@@ -649,8 +799,7 @@ describe('stores/proxies latency state', () => {
               history: [{ time: '2026-05-19T13:17:31.000Z', delay: 506 }],
             },
           },
-          // A failed global health check is still a non-empty history. It must
-          // not hide the successful provider series from the stability bar.
+          testUrl: mockConfigStore.urlForLatencyTest,
           history: [
             { time: '2026-05-19T13:16:31.000Z', delay: 0 },
             { time: '2026-05-19T13:17:31.000Z', delay: 0 },
@@ -662,9 +811,10 @@ describe('stores/proxies latency state', () => {
     await store.fetchProxies()
     await nextTick()
 
-    expect(store.getLatencyByName('node-a', null)).toBe(506)
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
     expect(store.getLatencyHistoryByName('node-a', null)).toEqual([
-      { time: '2026-05-19T13:17:31.000Z', delay: 506 },
+      { time: '2026-05-19T13:16:31.000Z', delay: 0 },
+      { time: '2026-05-19T13:17:31.000Z', delay: 0 },
     ])
   })
 
@@ -680,6 +830,7 @@ describe('stores/proxies latency state', () => {
               history: [{ time: '2026-05-19T13:18:31.000Z', delay: 506 }],
             },
           },
+          testUrl: mockConfigStore.urlForLatencyTest,
           history: [
             { time: '2026-05-19T13:17:31.000Z', delay: 88 },
             { time: '2026-05-19T13:18:31.000Z', delay: 0 },
@@ -691,10 +842,50 @@ describe('stores/proxies latency state', () => {
     await store.fetchProxies()
     await nextTick()
 
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
     expect(store.getLatencyHistoryByName('node-a', null)).toEqual([
       { time: '2026-05-19T13:17:31.000Z', delay: 88 },
       { time: '2026-05-19T13:18:31.000Z', delay: 0 },
     ])
+  })
+  it('does not label untagged generic history as a dashboard measurement', async () => {
+    const store = useProxiesStore()
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: {
+        'node-a': proxy({
+          history: [{ time: '2026-05-19T13:18:00.000Z', delay: 88 }],
+        }),
+      },
+    })
+    await store.fetchProxies()
+    expect(store.getLatencyByName('node-a', null)).toBe(0)
+    expect(store.getLatencyHistoryByName('node-a', null)).toEqual([])
+  })
+
+  it('counts healthy members for the requested target only', async () => {
+    const target = 'https://chatgpt.com/robots.txt'
+    const provider = 'https://www.gstatic.com/generate_204'
+    const store = useProxiesStore()
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: {
+        'node-a': proxy({
+          alive: true,
+          extra: {
+            [target]: {
+              history: [{ time: '2026-05-19T13:18:00.000Z', delay: 0 }],
+            },
+            [provider]: {
+              history: [{ time: '2026-05-19T13:18:00.000Z', delay: 506 }],
+            },
+          },
+        }),
+      },
+    })
+    await store.fetchProxies()
+    expect(store.aliveNodeNames(['node-a'], target)).toEqual([])
+    expect(store.aliveNodeNames(['node-a'], provider)).toEqual(['node-a'])
+    expect(store.getLatencyByName('node-a', target)).toBe(0)
+    expect(store.getLatencyByName('node-a', provider)).toBe(506)
   })
 })
 
