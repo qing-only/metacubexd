@@ -41,6 +41,7 @@ interface ProxyInfo {
   tfo: boolean
   latencyTestHistory: Record<string, Proxy['history'] | undefined>
   latency: string
+  testUrl?: string
   xudp: boolean
   type: string
   provider: string
@@ -257,7 +258,7 @@ export const useProxiesStore = defineStore('proxies', () => {
       const { allTestUrlLatency, allTestUrlLatencyHistory } =
         getLatencyFromProxy(proxy)
 
-      const { udp, xudp, type, now, name, tfo, provider = '' } = proxy
+      const { udp, xudp, type, now, name, tfo, testUrl, provider = '' } = proxy
       const alive = 'alive' in proxy ? proxy.alive : undefined
 
       newProxyNodeMap[proxy.name] = {
@@ -266,6 +267,7 @@ export const useProxiesStore = defineStore('proxies', () => {
         xudp,
         type,
         latency: now,
+        testUrl,
         latencyTestHistory: allTestUrlLatencyHistory,
         name,
         tfo,
@@ -288,7 +290,10 @@ export const useProxiesStore = defineStore('proxies', () => {
   }
 
   // Fetch proxies
+  let proxyFetchSequence = 0
+  let appliedProxyFetch = 0
   const fetchProxiesImpl = async () => {
+    const sequence = ++proxyFetchSequence
     const [{ providers }, { proxies: proxiesData }] = await Promise.all([
       fetchProxyProvidersAPI(),
       fetchProxiesAPI(),
@@ -330,9 +335,12 @@ export const useProxiesStore = defineStore('proxies', () => {
       ),
     ]
 
-    proxies.value = sortedProxies
-    proxyProviders.value = sortedProviders as typeof proxyProviders.value
-    setProxiesInfo(allProxies)
+    if (sequence > appliedProxyFetch) {
+      appliedProxyFetch = sequence
+      proxies.value = sortedProxies
+      proxyProviders.value = sortedProviders as typeof proxyProviders.value
+      setProxiesInfo(allProxies)
+    }
     return allProxies
   }
 
@@ -446,12 +454,41 @@ export const useProxiesStore = defineStore('proxies', () => {
     return node?.name ?? name
   }
 
+  const automaticProbeUrl = (name: string) => {
+    const node = proxyNodeMap.value[name]
+    return node?.type.toLowerCase() === 'urltest' ? node.testUrl : undefined
+  }
+
+  const resolveProxyLatencyTestUrl = (name: string, testUrl: string | null) =>
+    normalizeLatencyTestUrl(automaticProbeUrl(name) || testUrl)
+
+  const getGroupLatencyHistory = (name: string, testUrl: string) => {
+    const manualHistory = groupProbeHistory(name, testUrl)
+    if (automaticProbeUrl(name) !== testUrl) return manualHistory
+
+    const selected = getNowProxyNodeName(name)
+    if (selected === name || isGroupProbeTarget(selected)) return manualHistory
+
+    const automaticHistory =
+      proxyNodeMap.value[selected]?.latencyTestHistory[testUrl]
+    const latestAutomatic = automaticHistory?.at(-1)
+    if (!automaticHistory || !latestAutomatic) return manualHistory
+    const latestManual = manualHistory.at(-1)
+    if (
+      latestManual &&
+      Date.parse(latestManual.time) >= Date.parse(latestAutomatic.time)
+    ) {
+      return manualHistory
+    }
+    return automaticHistory
+  }
+
   // Get latency by name
   const getLatencyByName = (name: string, testUrl: string | null) => {
-    const finalTestUrl = configStore.resolveLatencyTestUrl(testUrl)
+    const finalTestUrl = resolveProxyLatencyTestUrl(name, testUrl)
     if (isGroupProbeTarget(name)) {
       return (
-        groupProbeHistory(name, finalTestUrl).at(-1)?.delay ??
+        getGroupLatencyHistory(name, finalTestUrl).at(-1)?.delay ??
         configStore.latencyQualityMap.NOT_CONNECTED
       )
     }
@@ -467,8 +504,8 @@ export const useProxiesStore = defineStore('proxies', () => {
 
   // Get latency history by name
   const getLatencyHistoryByName = (name: string, testUrl: string | null) => {
-    const finalTestUrl = configStore.resolveLatencyTestUrl(testUrl)
-    if (isGroupProbeTarget(name)) return groupProbeHistory(name, finalTestUrl)
+    const finalTestUrl = resolveProxyLatencyTestUrl(name, testUrl)
+    if (isGroupProbeTarget(name)) return getGroupLatencyHistory(name, finalTestUrl)
     const nowProxyNodeName = getNowProxyNodeName(name)
     const nowHistories =
       proxyNodeMap.value[nowProxyNodeName]?.latencyTestHistory || {}
@@ -598,7 +635,7 @@ export const useProxiesStore = defineStore('proxies', () => {
     timeout: number | null,
   ) => {
     const nodeName = proxyName
-    const finalTestUrl = normalizeLatencyTestUrl(testUrl)
+    const finalTestUrl = resolveProxyLatencyTestUrl(nodeName, testUrl)
     const group = isGroupProbeTarget(nodeName)
     if (group && proxyLatencyTestingMap.value[nodeName]) return
     const selection = group ? groupSelection(nodeName) : undefined
@@ -856,6 +893,7 @@ export const useProxiesStore = defineStore('proxies', () => {
     __seed,
     getLatencyByName,
     getLatencyHistoryByName,
+    resolveProxyLatencyTestUrl,
     clearLatencyTestStateForNodes,
     clearLatencyTestStateForGroup,
     recordLatencyTestResult,

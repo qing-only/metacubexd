@@ -185,6 +185,45 @@ describe('stores/proxies latency state', () => {
     expect(store.getLatencyByName('parent', url)).toBe(0)
   })
 
+  it('reads the current URLTest member’s cached result for the group probe URL', async () => {
+    const url = 'https://www.gstatic.com/generate_204'
+    const otherUrl = 'https://latency.test/other'
+    const history = (delay: number) => [{ time: '2026-05-19T13:17:31Z', delay }]
+    const result = (now: string) => ({
+      proxies: {
+        AUTO: proxy({
+          name: 'AUTO',
+          type: 'URLTest',
+          testUrl: url,
+          now,
+          all: ['node-a', 'node-b'],
+          extra: { [url]: { history: history(333) } },
+        }),
+        'node-a': proxy({ extra: { [url]: { history: history(174) } } }),
+        'node-b': proxy({
+          name: 'node-b',
+          extra: {
+            [url]: { history: history(0) },
+            [otherUrl]: { history: history(10) },
+          },
+        }),
+      },
+    })
+    apiMocks.fetchProxiesAPI.mockResolvedValueOnce(result('node-a'))
+    const store = useProxiesStore()
+    await store.fetchProxies()
+    expect(store.resolveProxyLatencyTestUrl('AUTO', null)).toBe(url)
+    expect(store.getLatencyByName('AUTO', null)).toBe(174)
+    expect(store.getLatencyHistoryByName('AUTO', null)).toEqual(history(174))
+
+    apiMocks.fetchProxiesAPI.mockResolvedValueOnce(result('node-b'))
+    await store.fetchProxies()
+    expect(store.getLatencyByName('AUTO', null)).toBe(0)
+    expect(store.getLatencyHistoryByName('AUTO', null)).toEqual(history(0))
+    expect(apiMocks.proxyLatencyTestAPI).not.toHaveBeenCalled()
+    expect(apiMocks.proxyGroupLatencyTestAPI).not.toHaveBeenCalled()
+  })
+
   it('uses a load-balancing group as its own probe target', async () => {
     const url = 'https://latency.test/204'
     apiMocks.fetchProxiesAPI.mockResolvedValue({

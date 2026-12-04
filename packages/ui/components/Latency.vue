@@ -58,7 +58,7 @@ const latencyText = computed(
 )
 
 const testUrlTitle = computed(() =>
-  configStore.resolveLatencyTestUrl(props.testUrl),
+  proxiesStore.resolveProxyLatencyTestUrl(props.proxyName, props.testUrl),
 )
 
 // Screen-reader label: the bare number alone reads e.g. "88" with no unit or

@@ -338,6 +338,12 @@ onUnmounted(() => {
   window.removeEventListener(MOBILE_NAV_RESELECT_EVENT, onMobileNavReselect)
 })
 
+const visibility = useDocumentVisibility()
+useTimeoutPoll(async () => {
+  if (visibility.value !== 'visible') return
+  await proxiesStore.fetchProxies().catch(() => {})
+}, 15000)
+
 // Enable window focus refetch for proxies data
 watch(
   useWindowFocus(),
