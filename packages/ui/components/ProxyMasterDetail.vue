@@ -33,10 +33,14 @@ const proxiesStore = useProxiesStore()
 const { t } = useI18n()
 
 const orderedGroups = computed(() => {
-  const openaiGroup = props.groups.find((group) => group.name === 'OPENAI')
-  if (!openaiGroup) return props.groups
+  const pinnedGroups = ['OPENAI', 'AUTO']
+    .map((name) => props.groups.find((group) => group.name === name))
+    .filter((group) => group !== undefined)
 
-  return [openaiGroup, ...props.groups.filter((group) => group !== openaiGroup)]
+  return [
+    ...pinnedGroups,
+    ...props.groups.filter((group) => !pinnedGroups.includes(group)),
+  ]
 })
 
 const groupNames = computed(() => orderedGroups.value.map((group) => group.name))
