@@ -46,3 +46,29 @@ jobs:
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME}"
+
+  latest:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: custom-image-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Promote latest published stable image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          version=$(python3 .github/scripts/latest-image-tag.py "$repository")
+          if [[ -z "$version" ]]; then
+            echo "No stable custom image has been published yet."
+            exit 0
+          fi
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/$repository"
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$version"
+          printf 'latest points to %s\n' "$version"
