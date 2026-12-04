@@ -185,12 +185,24 @@ describe('stores/proxies latency state', () => {
     expect(store.getLatencyByName('parent', url)).toBe(0)
   })
 
-  it('reads the current URLTest member’s cached result for the group probe URL', async () => {
+  it('reads cached URLTest results through nested selectors', async () => {
     const url = 'https://www.gstatic.com/generate_204'
     const otherUrl = 'https://latency.test/other'
     const history = (delay: number) => [{ time: '2026-05-19T13:17:31Z', delay }]
-    const result = (now: string) => ({
+    const result = (now: string, selectedProxy = 'AUTO') => ({
       proxies: {
+        GLOBAL: proxy({
+          name: 'GLOBAL',
+          type: 'Selector',
+          now: 'PROXY',
+          all: ['PROXY', 'AUTO'],
+        }),
+        PROXY: proxy({
+          name: 'PROXY',
+          type: 'Selector',
+          now: selectedProxy,
+          all: ['AUTO', 'node-a'],
+        }),
         AUTO: proxy({
           name: 'AUTO',
           type: 'URLTest',
@@ -212,14 +224,22 @@ describe('stores/proxies latency state', () => {
     apiMocks.fetchProxiesAPI.mockResolvedValueOnce(result('node-a'))
     const store = useProxiesStore()
     await store.fetchProxies()
-    expect(store.resolveProxyLatencyTestUrl('AUTO', null)).toBe(url)
-    expect(store.getLatencyByName('AUTO', null)).toBe(174)
-    expect(store.getLatencyHistoryByName('AUTO', null)).toEqual(history(174))
+    for (const group of ['GLOBAL', 'PROXY', 'AUTO']) {
+      expect(store.resolveProxyLatencyTestUrl(group, null)).toBe(url)
+      expect(store.getLatencyByName(group, null)).toBe(174)
+      expect(store.getLatencyHistoryByName(group, null)).toEqual(history(174))
+    }
 
     apiMocks.fetchProxiesAPI.mockResolvedValueOnce(result('node-b'))
     await store.fetchProxies()
-    expect(store.getLatencyByName('AUTO', null)).toBe(0)
-    expect(store.getLatencyHistoryByName('AUTO', null)).toEqual(history(0))
+    for (const group of ['GLOBAL', 'PROXY', 'AUTO']) {
+      expect(store.getLatencyByName(group, null)).toBe(0)
+      expect(store.getLatencyHistoryByName(group, null)).toEqual(history(0))
+    }
+
+    apiMocks.fetchProxiesAPI.mockResolvedValueOnce(result('node-b', 'node-a'))
+    await store.fetchProxies()
+    expect(store.getLatencyHistoryByName('PROXY', url)).toEqual([])
     expect(apiMocks.proxyLatencyTestAPI).not.toHaveBeenCalled()
     expect(apiMocks.proxyGroupLatencyTestAPI).not.toHaveBeenCalled()
   })

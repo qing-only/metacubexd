@@ -455,8 +455,16 @@ export const useProxiesStore = defineStore('proxies', () => {
   }
 
   const automaticProbeUrl = (name: string) => {
-    const node = proxyNodeMap.value[name]
-    return node?.type.toLowerCase() === 'urltest' ? node.testUrl : undefined
+    const visited = new Set<string>()
+    let current = name
+    while (current && !visited.has(current)) {
+      visited.add(current)
+      const node = proxyNodeMap.value[current]
+      const type = node?.type.toLowerCase()
+      if (type === 'urltest') return node?.testUrl
+      if (type !== 'selector') break
+      current = node?.latency ?? ''
+    }
   }
 
   const resolveProxyLatencyTestUrl = (name: string, testUrl: string | null) =>
