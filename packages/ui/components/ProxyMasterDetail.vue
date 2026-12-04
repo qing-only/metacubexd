@@ -32,7 +32,14 @@ const emit = defineEmits<{
 const proxiesStore = useProxiesStore()
 const { t } = useI18n()
 
-const groupNames = computed(() => props.groups.map((g) => g.name))
+const orderedGroups = computed(() => {
+  const openaiGroup = props.groups.find((group) => group.name === 'OPENAI')
+  if (!openaiGroup) return props.groups
+
+  return [openaiGroup, ...props.groups.filter((group) => group !== openaiGroup)]
+})
+
+const groupNames = computed(() => orderedGroups.value.map((group) => group.name))
 
 const activeName = ref<string | null>(null)
 // Keep active valid as the group list changes (e.g. on refetch).
@@ -169,7 +176,7 @@ function aliveCount(group: ProxyType) {
       class="flex shrink-0 gap-1 overflow-x-auto pb-1 sm:w-48 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:pb-0"
     >
       <button
-        v-for="group in groups"
+        v-for="group in orderedGroups"
         :key="group.name"
         type="button"
         class="flex w-36 shrink-0 flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all duration-200 sm:w-auto sm:shrink"
