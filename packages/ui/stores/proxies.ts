@@ -10,6 +10,7 @@ import {
   closeSingleConnectionAPI,
   fetchProxiesAPI,
   fetchProxyProvidersAPI,
+  latencyTestExpectedStatus,
   proxyGroupLatencyTestAPI,
   proxyLatencyTestAPI,
   selectProxyInGroupAPI,
@@ -76,7 +77,6 @@ export const useProxiesStore = defineStore('proxies', () => {
   // Helper: Get latency from proxy
   const getLatencyFromProxy = (
     proxy: Pick<Proxy, 'extra' | 'history' | 'testUrl'>,
-    fallbackDefault = true,
   ) => {
     const extra = (proxy.extra || {}) as Record<
       string,
@@ -104,18 +104,18 @@ export const useProxiesStore = defineStore('proxies', () => {
       },
     )
 
-    if (fallbackDefault) {
-      const defaultTestUrl = configStore.resolveLatencyTestUrl(proxy.testUrl)
-      const isDefaultTestUrlLatencyExists =
-        defaultTestUrl in result.allTestUrlLatency
-
-      if (!isDefaultTestUrlLatencyExists) {
-        const delay =
-          proxy.history?.at(-1)?.delay ??
-          configStore.latencyQualityMap.NOT_CONNECTED
-        result.allTestUrlLatency[defaultTestUrl] = delay
-        result.allTestUrlLatencyHistory[defaultTestUrl] = proxy.history
-      }
+    // Generic history has a known target only when the core supplies testUrl.
+    // Never attribute an unrelated provider result to the dashboard URL.
+    const testUrl = proxy.testUrl
+    if (
+      testUrl &&
+      !latencyTestExpectedStatus(testUrl) &&
+      !(testUrl in result.allTestUrlLatency)
+    ) {
+      result.allTestUrlLatency[testUrl] =
+        proxy.history?.at(-1)?.delay ??
+        configStore.latencyQualityMap.NOT_CONNECTED
+      result.allTestUrlLatencyHistory[testUrl] = proxy.history
     }
 
     return result
@@ -123,41 +123,6 @@ export const useProxiesStore = defineStore('proxies', () => {
 
   const normalizeLatencyTestUrl = (testUrl: string | null) =>
     configStore.resolveLatencyTestUrl(testUrl)
-
-  // First positive (successful) latency among a node's per-test-url readings.
-  // NOT_CONNECTED (0) reads are treated as "no data" and skipped, so a node
-  // that only succeeded under a different test url (e.g. its provider's own
-  // health-check url) still surfaces a value instead of "---".
-  const findPositiveLatency = (
-    latencies: Record<string, number> | undefined,
-  ) => {
-    if (!latencies) return undefined
-    for (const value of Object.values(latencies)) {
-      if (value > 0) return value
-    }
-    return undefined
-  }
-
-  const hasSuccessfulLatency = (history: Proxy['history'] | undefined) =>
-    history?.some(({ delay }) => delay > 0) ?? false
-
-  // Successful latency series for the requested url, else any successful
-  // series the node recorded under another url. A non-empty series can still
-  // contain only failed probes (delay 0); treating that as usable makes the
-  // stability bar stay gray while the pill falls back to a provider reading.
-  // If nothing succeeded anywhere, keep the requested failure history so the
-  // UI can still show those attempts.
-  const pickLatencyHistory = (
-    histories: Record<string, Proxy['history'] | undefined>,
-    finalTestUrl: string,
-  ) => {
-    const exact = histories[finalTestUrl]
-    if (hasSuccessfulLatency(exact)) return exact
-    for (const series of Object.values(histories)) {
-      if (hasSuccessfulLatency(series)) return series
-    }
-    return exact?.length ? exact : undefined
-  }
 
   const replaceNodeLatency = (
     nodeName: string,
@@ -346,6 +311,7 @@ export const useProxiesStore = defineStore('proxies', () => {
     proxies.value = sortedProxies
     proxyProviders.value = sortedProviders as typeof proxyProviders.value
     setProxiesInfo(allProxies)
+    return allProxies
   }
 
   // Flip the loaded flag once the first attempt settles (success OR failure) so
@@ -427,29 +393,14 @@ export const useProxiesStore = defineStore('proxies', () => {
   // Get latency by name
   const getLatencyByName = (name: string, testUrl: string | null) => {
     const finalTestUrl = configStore.resolveLatencyTestUrl(testUrl)
-    const latencyMapValue = latencyMap.value
     const nowName = getNowProxyNodeName(name)
 
-    const nodeLatencies = latencyMapValue[nowName]
-    const groupLatencies = latencyMapValue[name]
-
-    // A successful reading for the requested test url always wins.
-    const direct = nodeLatencies?.[finalTestUrl]
-    if (direct) return direct
-    const groupDirect = groupLatencies?.[finalTestUrl]
-    if (groupDirect) return groupDirect
-
-    // The requested url has no successful reading — either the key is missing,
-    // or it's present but NOT_CONNECTED (0). The latter happens when a node was
-    // only ever health-checked under its provider's own test url: the proxies
-    // view queries the global url and would otherwise show "---" forever even
-    // though a real measurement exists. Reuse any successful reading instead.
-    const reused =
-      findPositiveLatency(nodeLatencies) ?? findPositiveLatency(groupLatencies)
-    if (reused != null) return reused
-
-    // Nothing succeeded anywhere — surface NOT_CONNECTED so the pill shows "---".
-    return direct ?? groupDirect ?? configStore.latencyQualityMap.NOT_CONNECTED
+    // Zero is a failed probe, not permission to reuse another target's result.
+    return (
+      latencyMap.value[nowName]?.[finalTestUrl] ??
+      latencyMap.value[name]?.[finalTestUrl] ??
+      configStore.latencyQualityMap.NOT_CONNECTED
+    )
   }
 
   // Get latency history by name
@@ -460,13 +411,7 @@ export const useProxiesStore = defineStore('proxies', () => {
       proxyNodeMap.value[nowProxyNodeName]?.latencyTestHistory || {}
     const proxyHistories = proxyNodeMap.value[name]?.latencyTestHistory || {}
 
-    // Prefer the requested url's series; otherwise reuse any non-empty series
-    // the node recorded under another url so the bar mirrors getLatencyByName.
-    return (
-      pickLatencyHistory(nowHistories, finalTestUrl) ??
-      pickLatencyHistory(proxyHistories, finalTestUrl) ??
-      []
-    )
+    return nowHistories[finalTestUrl] ?? proxyHistories[finalTestUrl] ?? []
   }
 
   // Check if proxy is a group
@@ -502,8 +447,12 @@ export const useProxiesStore = defineStore('proxies', () => {
     }
   }
 
-  const aliveNodeNames = (names: string[]): string[] =>
-    names.filter((name) => proxyNodeMap.value[name]?.alive === true)
+  const aliveNodeNames = (names: string[], testUrl?: string | null): string[] =>
+    names.filter((name) =>
+      testUrl === undefined
+        ? proxyNodeMap.value[name]?.alive === true
+        : getLatencyByName(name, testUrl) > 0,
+    )
 
   const nodeNames = (): string[] => Object.keys(proxyNodeMap.value)
 
@@ -534,6 +483,50 @@ export const useProxiesStore = defineStore('proxies', () => {
     if (partial.latency) latencyMap.value = partial.latency
   }
 
+  const refreshKernelProbeResults = async (names: string[], url: string) => {
+    const snapshot = await fetchProxiesImpl()
+    const nodeNames = new Set(names.map(getNowProxyNodeName))
+    const results: Record<string, number> = {}
+    for (const node of snapshot) {
+      if (!nodeNames.has(node.name)) continue
+      const { allTestUrlLatencyHistory } = getLatencyFromProxy(node)
+      const latest = allTestUrlLatencyHistory[url]?.at(-1)
+      if (latest) results[node.name] = latest.delay
+    }
+    return results
+  }
+
+  const LATENCY_BATCH_SIZE = 10
+
+  const testMembersAtUrl = async (
+    names: string[],
+    url: string,
+    timeout: number,
+  ) => {
+    const results: Record<string, number> = {}
+    for (let i = 0; i < names.length; i += LATENCY_BATCH_SIZE) {
+      const batch = names.slice(i, i + LATENCY_BATCH_SIZE)
+      await Promise.all(
+        batch.map(async (name) => {
+          const nodeName = getNowProxyNodeName(name)
+          const provider = proxyNodeMap.value[nodeName]?.provider ?? ''
+          try {
+            const { delay } = await proxyLatencyTestAPI(
+              nodeName,
+              provider,
+              url,
+              timeout,
+            )
+            results[nodeName] = delay
+          } catch {
+            results[nodeName] = configStore.latencyQualityMap.NOT_CONNECTED
+          }
+        }),
+      )
+    }
+    return results
+  }
+
   // Proxy latency test
   const proxyLatencyTest = async (
     proxyName: string,
@@ -544,9 +537,8 @@ export const useProxiesStore = defineStore('proxies', () => {
     const nodeName = getNowProxyNodeName(proxyName)
     const finalTestUrl = normalizeLatencyTestUrl(testUrl)
     const nodeRecommendationStore = useNodeRecommendationStore()
-    // The Latency pill renders a spinner while this flag is set, hiding the
-    // underlying value entirely, so there's no reason to clear it pre-flight
-    // — clearing it only leaks "---" out the other side when the test fails.
+    // Keep the previous value while the spinner is visible. A failed result
+    // replaces it when the test finishes.
     proxyLatencyTestingMap.value[nodeName] = true
 
     try {
@@ -557,17 +549,26 @@ export const useProxiesStore = defineStore('proxies', () => {
         timeout ?? configStore.latencyTestTimeoutDuration,
       )
 
-      recordLatencyTestResult(nodeName, finalTestUrl, delay)
-      appendLatencyHistoryEntry(nodeName, finalTestUrl, delay)
+      let displayedDelay: number | undefined = delay
+      if (latencyTestExpectedStatus(finalTestUrl)) {
+        const results = await refreshKernelProbeResults([nodeName], finalTestUrl)
+        displayedDelay = results[nodeName]
+      } else {
+        recordLatencyTestResult(nodeName, finalTestUrl, delay)
+        appendLatencyHistoryEntry(nodeName, finalTestUrl, delay)
+      }
+      if (displayedDelay === undefined) return
       nodeRecommendationStore.recordTestResult(
         nodeName,
-        delay > 0 ? delay : null,
-        delay > 0,
+        displayedDelay > 0 ? displayedDelay : null,
+        displayedDelay > 0,
       )
     } catch {
-      // Transport failure (timeout/network): leave latencyMap untouched so the
-      // pill keeps showing the last known value. Record a failure datapoint
-      // so the stability bar / sparkline still reflect the failed attempt.
+      recordLatencyTestResult(
+        nodeName,
+        finalTestUrl,
+        configStore.latencyQualityMap.NOT_CONNECTED,
+      )
       appendLatencyHistoryEntry(
         nodeName,
         finalTestUrl,
@@ -593,18 +594,34 @@ export const useProxiesStore = defineStore('proxies', () => {
     const memberNames = currentProxyGroup?.all ?? [proxyGroupName]
 
     try {
-      const results = await proxyGroupLatencyTestAPI(
-        proxyGroupName,
-        finalTestUrl,
-        currentProxyGroup?.timeout ?? configStore.latencyTestTimeoutDuration,
-      )
-      await fetchProxies()
-      recordLatencyTestResults(results, finalTestUrl)
-      nodeRecommendationStore.recordBatchResults(results)
+      const coreUrl = currentProxyGroup?.testUrl
+      const panelOverridesCoreUrl =
+        currentProxyGroup?.type.toLowerCase() === 'urltest' &&
+        !!coreUrl &&
+        coreUrl !== finalTestUrl &&
+        Boolean(
+          latencyTestExpectedStatus(coreUrl) ||
+            latencyTestExpectedStatus(finalTestUrl),
+        )
+      const timeout =
+        currentProxyGroup?.timeout ?? configStore.latencyTestTimeoutDuration
+      // Mihomo's URLTest group endpoint always probes the group's own URL.
+      const results = panelOverridesCoreUrl
+        ? await testMembersAtUrl(memberNames, finalTestUrl, timeout)
+        : await proxyGroupLatencyTestAPI(proxyGroupName, finalTestUrl, timeout)
+      if (latencyTestExpectedStatus(finalTestUrl)) {
+        const verified = await refreshKernelProbeResults(
+          memberNames,
+          finalTestUrl,
+        )
+        nodeRecommendationStore.recordBatchResults(verified)
+      } else {
+        await fetchProxies()
+        recordLatencyTestResults(results, finalTestUrl)
+        nodeRecommendationStore.recordBatchResults(results)
+      }
     } catch {
-      // Transport failure: leave latencyMap untouched (pills keep their last
-      // known values) and only record failure datapoints in history /
-      // recommendation so the bar/sparkline reflect the failed attempt.
+      clearLatencyTestStateForNodes(memberNames, finalTestUrl)
       const failedDelay = configStore.latencyQualityMap.NOT_CONNECTED
       const failedResults: Record<string, number> = {}
       for (const memberName of memberNames) {
@@ -652,8 +669,6 @@ export const useProxiesStore = defineStore('proxies', () => {
     }
   }
 
-  const PROVIDER_LATENCY_BATCH_SIZE = 10
-
   // Proxy provider latency test
   const proxyProviderLatencyTest = async (providerName: string) => {
     const nodeRecommendationStore = useNodeRecommendationStore()
@@ -666,14 +681,11 @@ export const useProxiesStore = defineStore('proxies', () => {
     const timeout = provider?.timeout ?? configStore.latencyTestTimeoutDuration
     const memberNames = provider?.proxies.map((proxy) => proxy.name) ?? []
     const results: Record<string, number> = {}
+    const verifyWithKernel = Boolean(latencyTestExpectedStatus(finalTestUrl))
 
     try {
-      for (
-        let i = 0;
-        i < memberNames.length;
-        i += PROVIDER_LATENCY_BATCH_SIZE
-      ) {
-        const batch = memberNames.slice(i, i + PROVIDER_LATENCY_BATCH_SIZE)
+      for (let i = 0; i < memberNames.length; i += LATENCY_BATCH_SIZE) {
+        const batch = memberNames.slice(i, i + LATENCY_BATCH_SIZE)
         await Promise.all(
           batch.map(async (memberName) => {
             const nodeName = getNowProxyNodeName(memberName)
@@ -684,6 +696,7 @@ export const useProxiesStore = defineStore('proxies', () => {
                 finalTestUrl,
                 timeout,
               )
+              if (verifyWithKernel) return
               results[nodeName] = delay
               recordLatencyTestResult(nodeName, finalTestUrl, delay)
               appendLatencyHistoryEntry(nodeName, finalTestUrl, delay)
@@ -695,6 +708,7 @@ export const useProxiesStore = defineStore('proxies', () => {
             } catch {
               const failedDelay = configStore.latencyQualityMap.NOT_CONNECTED
               results[nodeName] = failedDelay
+              recordLatencyTestResult(nodeName, finalTestUrl, failedDelay)
               appendLatencyHistoryEntry(nodeName, finalTestUrl, failedDelay)
               nodeRecommendationStore.recordTestResult(nodeName, null, false)
             }
@@ -703,9 +717,18 @@ export const useProxiesStore = defineStore('proxies', () => {
       }
 
       try {
-        await fetchProxies()
+        if (verifyWithKernel) {
+          Object.assign(
+            results,
+            await refreshKernelProbeResults(memberNames, finalTestUrl),
+          )
+        } else {
+          await fetchProxies()
+        }
       } catch {
-        /* best-effort refresh */
+        if (verifyWithKernel) {
+          clearLatencyTestStateForNodes(memberNames, finalTestUrl)
+        }
       }
       nodeRecommendationStore.recordBatchResults(results)
     } finally {

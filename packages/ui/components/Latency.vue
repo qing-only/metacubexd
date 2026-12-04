@@ -40,18 +40,33 @@ const isTesting = computed(() =>
   }),
 )
 
-const latencyClass = computed(() =>
-  getLatencyClassName(latency.value, configStore.latencyQualityMap),
+const failed = computed(
+  () =>
+    !latency.value &&
+    proxiesStore.getLatencyHistoryByName(props.proxyName, props.testUrl).at(-1)
+      ?.delay === 0,
 )
 
-const latencyText = computed(() => latency.value || '---')
+const latencyClass = computed(() =>
+  failed.value
+    ? 'text-red-500'
+    : getLatencyClassName(latency.value, configStore.latencyQualityMap),
+)
+
+const latencyText = computed(
+  () => latency.value || (failed.value ? t('error') : '---'),
+)
+
+const testUrlTitle = computed(() =>
+  configStore.resolveLatencyTestUrl(props.testUrl),
+)
 
 // Screen-reader label: the bare number alone reads e.g. "88" with no unit or
 // purpose, and the spinner announces nothing. Give it a unit, a "testing"
 // state, and — only when interactive — the action verb.
 const ariaLabel = computed(() => {
   if (isTesting.value) return t('recommendation.testing')
-  const value = latency.value ? `${latency.value} ms` : '---'
+  const value = latency.value ? `${latency.value} ms` : latencyText.value
   return props.interactive ? `${t('testLatency')}, ${value}` : value
 })
 </script>
@@ -62,6 +77,7 @@ const ariaLabel = computed(() => {
     :class="[latencyClass, extraClass]"
     :role="interactive ? 'button' : undefined"
     :tabindex="interactive ? 0 : undefined"
+    :title="`${testUrlTitle}\n${ariaLabel}`"
     :aria-label="ariaLabel"
     :aria-busy="isTesting || undefined"
     @click="$emit('click', $event)"

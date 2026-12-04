@@ -383,6 +383,27 @@ export function unfixProxyInGroupAPI(groupName: string) {
   return request.delete(`proxies/${encodeURIComponent(groupName)}`)
 }
 
+// Match the deployed health checks. Without expected, Mihomo accepts any status.
+export function latencyTestExpectedStatus(url: string) {
+  const statuses: Record<string, string> = {
+    'https://chatgpt.com/robots.txt': '200',
+    'https://www.gstatic.com/generate_204': '204',
+    'https://registry-1.docker.io/v2/': '401',
+  }
+  try {
+    const target = new URL(url)
+    return statuses[`${target.origin}${target.pathname}`]
+  } catch {
+    // Leave validation of other/custom targets to the core.
+    return undefined
+  }
+}
+
+function latencyTestParams(url: string, timeout: number) {
+  const expected = latencyTestExpectedStatus(url)
+  return { url, timeout, ...(expected ? { expected } : {}) }
+}
+
 export function proxyLatencyTestAPI(
   proxyName: string,
   provider: string,
@@ -401,7 +422,7 @@ export function proxyLatencyTestAPI(
 
   return request
     .get(path, {
-      searchParams: { url, timeout },
+      searchParams: latencyTestParams(url, timeout),
       // `timeout` is the backend's per-node budget; the client round trip adds
       // network overhead on top. ky's default 5s timeout equals the default
       // backend timeout, so a slow-but-valid node was aborted client-side
@@ -424,7 +445,7 @@ export function proxyGroupLatencyTestAPI(
   // the client timeout generously, floored at 30s, plus 10s of headroom.
   return request
     .get(`group/${encodeURIComponent(groupName)}/delay`, {
-      searchParams: { url, timeout },
+      searchParams: latencyTestParams(url, timeout),
       timeout: Math.max(30_000, timeout * 2 + 10_000),
     })
     .json<Record<string, number>>()

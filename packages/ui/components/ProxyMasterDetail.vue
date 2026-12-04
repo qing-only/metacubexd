@@ -157,7 +157,8 @@ watch(activeName, () => {
 onMounted(() => nextTick(() => scrollSelectedIntoView('auto')))
 
 function aliveCount(group: ProxyType) {
-  return proxiesStore.aliveNodeNames(group.all ?? []).length
+  return proxiesStore.aliveNodeNames(group.all ?? [], group.testUrl || null)
+    .length
 }
 </script>
 

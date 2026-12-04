@@ -320,7 +320,11 @@ const ProxyGroupTitle = defineComponent({
     const recommendedNode = computed(() => getRecommendedNode(props.proxyGroup))
     const totalProxyCount = computed(() => props.proxyGroup.all?.length ?? 0)
     const aliveProxyCount = computed(
-      () => proxiesStore.aliveNodeNames(props.proxyGroup.all ?? []).length,
+      () =>
+        proxiesStore.aliveNodeNames(
+          props.proxyGroup.all ?? [],
+          props.proxyGroup.testUrl || null,
+        ).length,
     )
     const hasRecommendation = computed(
       () =>
