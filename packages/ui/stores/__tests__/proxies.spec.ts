@@ -8,6 +8,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchProxiesAPI: vi.fn(),
   proxyLatencyTestAPI: vi.fn(),
   proxyGroupLatencyTestAPI: vi.fn(),
+  selectProxyInGroupAPI: vi.fn(),
   unfixProxyInGroupAPI: vi.fn(),
   closeAllConnectionsAPI: vi.fn(),
 }))
@@ -23,7 +24,7 @@ vi.mock('~/composables/useApi', async (importOriginal) => ({
   proxyGroupLatencyTestAPI: apiMocks.proxyGroupLatencyTestAPI,
   proxyLatencyTestAPI: apiMocks.proxyLatencyTestAPI,
   proxyProviderHealthCheckAPI: vi.fn(),
-  selectProxyInGroupAPI: vi.fn(),
+  selectProxyInGroupAPI: apiMocks.selectProxyInGroupAPI,
   unfixProxyInGroupAPI: apiMocks.unfixProxyInGroupAPI,
   updateProxyProviderAPI: vi.fn(),
 }))
@@ -729,6 +730,82 @@ describe('stores/proxies latency state', () => {
 
     expect(apiMocks.unfixProxyInGroupAPI).toHaveBeenCalledWith('AUTO')
     expect(apiMocks.fetchProxiesAPI).toHaveBeenCalled()
+  })
+
+  it('shows the confirmed selection while provider data is still loading', async () => {
+    const group = proxy({
+      name: 'PROXY',
+      type: 'Selector',
+      now: 'node-a',
+      all: ['node-a', 'node-b'],
+    })
+    const snapshot = { proxies: { PROXY: group } }
+    apiMocks.fetchProxiesAPI.mockResolvedValue(snapshot)
+    const store = useProxiesStore()
+    await store.fetchProxies()
+
+    const oldProviders = Promise.withResolvers<{ providers: object }>()
+    const newProviders = Promise.withResolvers<{ providers: object }>()
+    apiMocks.fetchProxyProvidersAPI
+      .mockReturnValueOnce(oldProviders.promise)
+      .mockReturnValueOnce(newProviders.promise)
+
+    const oldFetch = store.fetchProxies()
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: { PROXY: { ...group, now: 'node-b' } },
+    })
+    apiMocks.selectProxyInGroupAPI.mockResolvedValueOnce(undefined)
+    await store.selectProxyInGroup(group, 'node-b')
+    expect(store.proxies[0]?.now).toBe('node-b')
+    expect(store.getNode('PROXY')?.selectedNodeName).toBe('node-b')
+
+    oldProviders.resolve({ providers: {} })
+    await oldFetch
+    expect(store.proxies[0]?.now).toBe('node-b')
+    newProviders.resolve({ providers: {} })
+  })
+
+  it('submits consecutive choices in order even after a rejection', async () => {
+    const group = proxy({
+      name: 'PROXY',
+      type: 'Selector',
+      now: 'node-a',
+      all: ['node-a', 'node-b', 'node-c'],
+    })
+    apiMocks.fetchProxiesAPI.mockResolvedValue({ proxies: { PROXY: group } })
+    const store = useProxiesStore()
+    await store.fetchProxies()
+
+    const firstRequest = Promise.withResolvers<void>()
+    const secondRequest = Promise.withResolvers<void>()
+    apiMocks.selectProxyInGroupAPI
+      .mockReturnValueOnce(firstRequest.promise)
+      .mockReturnValueOnce(secondRequest.promise)
+    const first = store.selectProxyInGroup(group, 'node-b')
+    const firstRejected = expect(first).rejects.toThrow('proxy not exist')
+    const second = store.selectProxyInGroup(group, 'node-c')
+    await nextTick()
+    await nextTick()
+    expect(apiMocks.selectProxyInGroupAPI.mock.calls).toEqual([
+      ['PROXY', 'node-b'],
+    ])
+    expect(store.proxies[0]?.now).toBe('node-a')
+
+    firstRequest.reject(new Error('proxy not exist'))
+    await firstRejected
+    await vi.waitFor(() =>
+      expect(apiMocks.selectProxyInGroupAPI).toHaveBeenLastCalledWith(
+        'PROXY',
+        'node-c',
+      ),
+    )
+    expect(store.proxies[0]?.now).toBe('node-a')
+    apiMocks.fetchProxiesAPI.mockResolvedValue({
+      proxies: { PROXY: { ...group, now: 'node-c' } },
+    })
+    secondRequest.resolve()
+    await second
+    expect(store.proxies[0]?.now).toBe('node-c')
   })
 
   it('notifies node recommendation store after a proxy group latency test', async () => {

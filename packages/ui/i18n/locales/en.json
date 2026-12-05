@@ -197,6 +197,8 @@
   "connectPrompt": "Connect to your Mihomo backend to get started.",
   "runningMode": "Running Mode",
   "modeSwitchFailed": "Failed to switch mode",
+  "proxySelectionPending": "Switching node in {group}…",
+  "proxySelectionFailed": "Failed to switch node in {group}",
   "global": "Global",
   "rule": "Rule",
   "direct": "Direct",

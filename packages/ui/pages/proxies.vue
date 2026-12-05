@@ -23,6 +23,7 @@ import {
   IconX,
 } from '@tabler/icons-vue'
 import byteSize from 'byte-size'
+import { toast } from 'vue-sonner'
 import Button from '~/components/Button.vue'
 import ConnectivityBoard from '~/components/ConnectivityBoard.vue'
 import ProxyNodeCard from '~/components/ProxyNodeCard.vue'
@@ -190,13 +191,37 @@ const testAllGroups = async () => {
   autoSwitchAfterTest(renderProxies.value)
 }
 
+const pendingSelectionToasts = new Map<string, Promise<void>>()
+
+async function changeProxySelection(group: ProxyType, proxyName?: string) {
+  const key = `proxy-selection-${group.name}`
+  toast.loading(t('proxySelectionPending', { group: group.name }), { id: key })
+  const pending =
+    proxyName === undefined
+      ? proxiesStore.unfixProxyInGroup(group.name)
+      : proxiesStore.selectProxyInGroup(group, proxyName)
+  pendingSelectionToasts.set(key, pending)
+  try {
+    await pending
+    if (pendingSelectionToasts.get(key) === pending) toast.dismiss(key)
+  } catch {
+    if (pendingSelectionToasts.get(key) === pending) {
+      toast.error(t('proxySelectionFailed', { group: group.name }), { id: key })
+    }
+  } finally {
+    if (pendingSelectionToasts.get(key) === pending) {
+      pendingSelectionToasts.delete(key)
+    }
+  }
+}
+
 // Switch to recommended node in a group. No-op when there is no better node
 // than the one already selected — avoids needlessly pinning an automatic
 // (url-test/fallback) group to its current node.
 const switchToRecommended = (proxyGroup: ProxyType) => {
   const recommended = getRecommendedNode(proxyGroup)
   if (recommended && recommended !== proxyGroup.now) {
-    proxiesStore.selectProxyInGroup(proxyGroup, recommended)
+    void changeProxySelection(proxyGroup, recommended)
   }
 }
 
@@ -215,7 +240,7 @@ const autoSwitchAfterTest = (proxyGroups: ProxyType[]) => {
     const recommended = getRecommendedNode(proxyGroup)
     if (!recommended || recommended === proxyGroup.now) continue
     if (groupNames.has(recommended)) continue
-    proxiesStore.selectProxyInGroup(proxyGroup, recommended)
+    void changeProxySelection(proxyGroup, recommended)
   }
 }
 
@@ -628,7 +653,7 @@ const ProxyGroupTitle = defineComponent({
                       title: t('unfixProxy'),
                       onClick: (e: MouseEvent) => {
                         e.stopPropagation()
-                        proxiesStore.unfixProxyInGroup(props.proxyGroup.name)
+                        void changeProxySelection(props.proxyGroup)
                       },
                     },
                     {
@@ -700,7 +725,7 @@ const ProxyGroupTitle = defineComponent({
             now: props.proxyGroup.now,
             testUrl: props.proxyGroup.testUrl || null,
             onSelect: (name: string) =>
-              proxiesStore.selectProxyInGroup(props.proxyGroup, name),
+              changeProxySelection(props.proxyGroup, name),
           }),
       ])
   },
@@ -810,8 +835,7 @@ const ProxyNodes = defineComponent({
                 groupName: props.proxyGroup.name,
               }
             : {}),
-          onClick: () =>
-            proxiesStore.selectProxyInGroup(props.proxyGroup, proxyName),
+          onClick: () => changeProxySelection(props.proxyGroup, proxyName),
         }),
       )
 
@@ -1235,6 +1259,7 @@ const ProviderProxyNodes = defineComponent({
           ref="proxyMasterDetail"
           :groups="renderProxies"
           :sorted-names-by-group="sortedNamesByGroup"
+          @select="changeProxySelection"
           @scroll="updateScrollToTopVisibility"
         />
         <ProxiesRenderWrapper v-else ref="proxyGroupsWrapper">

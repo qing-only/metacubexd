@@ -26,6 +26,7 @@ interface Props {
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
+  select: [group: ProxyType, name: string]
   scroll: [event: Event]
 }>()
 
@@ -381,7 +382,7 @@ function aliveCount(group: ProxyType) {
           :timeout="activeGroup.timeout ?? null"
           :is-selected="activeGroup.now === name"
           :data-selected="activeGroup.now === name ? 'true' : undefined"
-          @click="proxiesStore.selectProxyInGroup(activeGroup, name)"
+          @click="emit('select', activeGroup, name)"
         />
         <div
           v-if="displayNodes.length === 0"

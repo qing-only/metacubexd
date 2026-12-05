@@ -197,6 +197,8 @@
   "connectPrompt": "连接到你的 Mihomo 后端以开始使用。",
   "runningMode": "运行模式",
   "modeSwitchFailed": "切换模式失败",
+  "proxySelectionPending": "正在切换 {group} 的节点…",
+  "proxySelectionFailed": "切换 {group} 的节点失败",
   "global": "全局",
   "rule": "规则",
   "direct": "直连",

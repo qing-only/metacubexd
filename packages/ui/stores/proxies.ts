@@ -18,6 +18,7 @@ import {
   unfixProxyInGroupAPI,
   updateProxyProviderAPI,
 } from '~/composables/useApi'
+import { useEndpointStore } from '~/stores/endpoint'
 
 export interface ProxyNodeView {
   name: string
@@ -50,6 +51,7 @@ interface ProxyInfo {
 export const useProxiesStore = defineStore('proxies', () => {
   const configStore = useConfigStore()
   const connectionsStore = useConnectionsStore()
+  const endpointStore = useEndpointStore()
 
   // State
   const proxies = ref<ProxyWithProvider[]>([])
@@ -293,6 +295,7 @@ export const useProxiesStore = defineStore('proxies', () => {
   let proxyFetchSequence = 0
   let appliedProxyFetch = 0
   const fetchProxiesImpl = async () => {
+    const endpoint = endpointStore.currentEndpoint
     const sequence = ++proxyFetchSequence
     const [{ providers }, { proxies: proxiesData }] = await Promise.all([
       fetchProxyProvidersAPI(),
@@ -335,7 +338,10 @@ export const useProxiesStore = defineStore('proxies', () => {
       ),
     ]
 
-    if (sequence > appliedProxyFetch) {
+    if (
+      endpoint === endpointStore.currentEndpoint &&
+      sequence > appliedProxyFetch
+    ) {
       appliedProxyFetch = sequence
       proxies.value = sortedProxies
       proxyProviders.value = sortedProviders as typeof proxyProviders.value
@@ -387,20 +393,53 @@ export const useProxiesStore = defineStore('proxies', () => {
     await closeAllConnectionsAPI()
   }
 
-  // Select proxy in group
-  const selectProxyInGroup = async (proxy: Proxy, proxyName: string) => {
-    await selectProxyInGroupAPI(proxy.name, proxyName)
-    await fetchProxies()
-    await closeConnectionsThroughGroup(proxy.name)
+  const selectionRequests = new Map<string, Promise<void>>()
+  const changeGroupSelection = (groupName: string, proxyName?: string) => {
+    const endpoint = endpointStore.currentEndpoint
+    const key = JSON.stringify([endpoint?.id, groupName])
+    const previous = selectionRequests.get(key) ?? Promise.resolve()
+    const pending: Promise<void> = previous
+      .catch(() => {})
+      .then(async () => {
+        if (endpoint !== endpointStore.currentEndpoint) return
+        if (proxyName === undefined) {
+          await unfixProxyInGroupAPI(groupName)
+        } else {
+          await selectProxyInGroupAPI(groupName, proxyName)
+        }
+        if (endpoint !== endpointStore.currentEndpoint) return
+
+        // Any snapshot already in flight may contain the previous selection.
+        appliedProxyFetch = proxyFetchSequence
+        const group = proxies.value.find((item) => item.name === groupName)
+        if (
+          proxyName !== undefined &&
+          group?.type.toLowerCase() === 'selector'
+        ) {
+          group.now = proxyName
+          const node = proxyNodeMap.value[groupName]
+          if (node) node.latency = proxyName
+        }
+        // Automatic groups may pick a different active node from the pinned one.
+        void fetchProxies().catch(() => {})
+        void closeConnectionsThroughGroup(groupName).catch(() => {})
+      })
+      .finally(() => {
+        if (selectionRequests.get(key) === pending) {
+          selectionRequests.delete(key)
+        }
+      })
+    selectionRequests.set(key, pending)
+    return pending
   }
+
+  const selectProxyInGroup = (proxy: Proxy, proxyName: string) =>
+    changeGroupSelection(proxy.name, proxyName)
 
   // Clear a manual pin on an automatic group (url-test/fallback/load-balance),
   // restoring automatic selection.
-  const unfixProxyInGroup = async (groupName: string) => {
-    await unfixProxyInGroupAPI(groupName)
-    await fetchProxies()
-    await closeConnectionsThroughGroup(groupName)
-  }
+  const unfixProxyInGroup = (groupName: string) =>
+    changeGroupSelection(groupName)
 
   const isGroupProbeTarget = (name: string) => {
     const node = proxyNodeMap.value[name]
